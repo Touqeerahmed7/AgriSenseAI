@@ -51,9 +51,6 @@ plant_leaf_disease_segmentation/
 │   └── stage6_remedy.py           # Stage 6: Pathogen, symptom & fungicide remedy predictor
 ├── main.py                        # Command-line interface
 ├── streamlit_app.py               # Interactive Streamlit Web UI
-├── run_dashboard.bat              # One-click web app launcher (Windows)
-├── run_predict.bat                # One-click prediction runner (Windows)
-├── run_evaluate.bat               # One-click evaluation suite (Windows)
 ├── pyproject.toml
 └── requirements.txt
 ```
@@ -67,7 +64,6 @@ Launch the interactive browser UI to upload any leaf photo, simulate farm shadow
 ```bash
 streamlit run streamlit_app.py
 ```
-*(On Windows, you can also double-click `run_dashboard.bat`)*
 
 On Windows, if you use the included virtual environment, you can start the app with:
 ```powershell
@@ -93,7 +89,6 @@ python main.py train --max-per-class 60 --cnn-epochs 12 --unetplusplus-epochs 15
 ```bash
 python main.py predict --image data/samples/Apple_Black_Rot_sample.png
 ```
-*(On Windows, you can also double-click `run_predict.bat`)*
 
 ### 5. Evaluate Across All Diseased Crops
 ```bash
