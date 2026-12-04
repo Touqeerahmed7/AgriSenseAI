@@ -1,0 +1,29 @@
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual Environments
+.venv/
+venv/
+env/
+ENV/
+
+# Large Datasets (Cloned automatically with: python main.py prepare-data)
+data/PlantVillage-Dataset/
+data/masks/
+data/samples/
+
+# Temporary Files & OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.log
+outputs/temp_*
+
+# IDEs
+.idea/
+.vscode/
+*.swp

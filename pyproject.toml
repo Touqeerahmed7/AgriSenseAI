@@ -1,0 +1,5 @@
+[project]
+name = "plant-leaf-disease-segmentation"
+version = "1.0.0"
+description = "6-stage plant leaf disease classification, semantic damage segmentation, severity estimation, and remedy recommendation system"
+requires-python = ">=3.10"

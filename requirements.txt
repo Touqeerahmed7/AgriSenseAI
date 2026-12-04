@@ -1,0 +1,10 @@
+torch>=2.2.0
+torchvision>=0.17.0
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+pillow>=10.0.0
+scikit-learn>=1.4.0
+matplotlib>=3.8.0
+ultralytics>=8.1.0
+streamlit>=1.30.0
+pandas>=2.0.0
