@@ -46,8 +46,8 @@ from src.weather import (
 
 # Streamlit Page Config
 st.set_page_config(
-    page_title="AgriSense AI",
-    page_icon='🌿',
+    page_title="Agrisense AI",
+    page_icon=None,
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -365,7 +365,7 @@ def render_header():
     with st.container(border=True):
         brand_column, menu_column = st.columns([1.1, 2])
         with brand_column:
-            st.markdown("### AgriSense AI")
+            st.markdown("### Agrisense AI")
             st.caption("Leaf diagnosis and field guidance")
         with menu_column:
             selected_view = st.segmented_control(
@@ -384,7 +384,7 @@ def render_footer():
     st.markdown(
         f'<div style="text-align:center; color:#6b7280; font-size:0.75rem; '
         f'line-height:1.2; margin:0; padding:0.25rem 0;">'
-        f'© {date.today().year} Plant Health AI · Developed by Touqeer Ahmed'
+        f'© {date.today().year} Agrisense AI · Developed by Touqeer Ahmed'
         f"</div>",
         unsafe_allow_html=True,
     )
@@ -403,7 +403,7 @@ def main():
             "A practical diagnostic workflow for common apple, corn, and tomato leaf conditions.",
         )
         st.write(
-            "Plant Health AI analyzes a leaf photo, estimates visible damage, "
+            "Agrisense AI analyzes a leaf photo, estimates visible damage, "
             "and presents treatment guidance. The weather section adds local "
             "forecast context for selected cities in Pakistan."
         )

@@ -1,5 +1,5 @@
 [project]
-name = "plant-leaf-disease-segmentation"
+name = "agrisense-ai"
 version = "1.0.0"
-description = "6-stage plant leaf disease classification, semantic damage segmentation, severity estimation, and remedy recommendation system"
+description = "Agrisense AI plant disease classification, U-Net++ damage segmentation, severity estimation, and remedy guidance"
 requires-python = ">=3.10"

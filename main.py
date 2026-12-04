@@ -1,9 +1,9 @@
 """
-CLI for the 6-Stage Plant Leaf Disease Classification & Damage Detection System.
+CLI for Agrisense AI, a plant leaf disease classification and damage analysis system.
 
 Commands:
     python main.py prepare-data --max-masks-per-class 60
-    python main.py train --max-per-class 60 --cnn-epochs 12 --unetplusplus-epochs 15
+    python main.py train --max-per-class 60 --cnn-epochs 12 --unet++-epochs 15
     python main.py predict --image data/samples/Apple_Black_Rot_sample.png
     python main.py evaluate
 """
@@ -183,15 +183,15 @@ def cmd_predict(args: argparse.Namespace) -> None:
     pipeline.save_visualization(result, out_fig)
 
     print("\n" + "=" * 72)
-    print("6-STAGE PLANT LEAF DISEASE & DAMAGE DETECTION REPORT")
+    print("AGRISENSE AI - PLANT LEAF DISEASE & DAMAGE REPORT")
     print("=" * 72)
     print(f"Input Image              : {args.image}")
     print(
-        f"Stage 1 (YOLOv8 ROI)     : {len(result.detections)} leaf detected "
+        f"Stage 1 (Leaf candidate) : {len(result.detections)} leaf detected "
         f"(bbox={result.detections[0].bbox}, conf={result.detections[0].confidence:.2f})"
     )
     print(
-        f"Stage 2 (DeepLabV3+ ROI) : Background removed | Leaf pixels (96x96) = {int(result.preprocessed.leaf_mask_96.sum())} "
+        f"Stage 2 (Leaf & shadow)  : Background removed | Leaf pixels (96x96) = {int(result.preprocessed.leaf_mask_96.sum())} "
         f"| Shadow detected = {result.preprocessed.shadow_fraction * 100:.1f}% (Selectively enhanced)"
     )
     print(
@@ -419,7 +419,7 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="6-Stage Plant Leaf Disease Classification & Damage Segmentation System"
+        description="Agrisense AI: plant leaf classification and U-Net++ damage segmentation"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

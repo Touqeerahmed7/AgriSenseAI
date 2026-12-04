@@ -1,9 +1,9 @@
 """
-End-to-End 6-Stage Plant Leaf Disease Classification and Damage Detection Pipeline.
+End-to-end Agrisense AI plant leaf disease and damage analysis pipeline.
 
 Orchestrates:
-1. Stage 1: Object Detection (YOLOv8 leaf detection & cropping from field image)
-2. Stage 2: Data Preprocessing & ROI Selection (resizing, denoising, CLAHE, DeepLabV3+ background removal)
+1. Stage 1: Leaf detection and cropping (optional YOLOv8, with contour fallback)
+2. Stage 2: Image preprocessing, leaf foreground estimation, and selective shadow correction
 3. Stage 3: Disease Categorization (CNN classification across Tomato, Corn, Apple classes)
 4. Stage 4: Damaged Area Segmentation (96x96 U-Net++ lesion segmentation + Otsu ground truth)
 5. Stage 5: Severity Estimation (Edge Detection Thresholding & pixel counting: Affected / Total * 100)
@@ -116,11 +116,11 @@ class PlantDiseasePipeline:
         else:
             input_rgb = image.copy()
 
-        # Stage 1: Object Detection (YOLOv8 leaf detection & cropping)
+        # Stage 1: Leaf detection and cropping (optional YOLOv8, with contour fallback)
         detections, yolo_annotated = self.stage1.detect_and_crop(input_rgb)
         primary_crop = detections[0].cropped_rgb if detections else input_rgb
 
-        # Stage 2: Data Preprocessing & ROI Selection (DeepLabV3+ background removal)
+        # Stage 2: Leaf preprocessing and selective shadow correction
         preprocessed = self.stage2.process(primary_crop)
 
         # Stage 3: Disease Categorization (CNN)
@@ -174,7 +174,7 @@ class PlantDiseasePipeline:
 
         fig, axes = plt.subplots(1, 5, figsize=(18, 4.4))
         fig.suptitle(
-            f"6-Stage Plant Leaf Disease & Damage Detection | "
+            f"Agrisense AI | Plant Leaf Disease & Damage Detection | "
             f"Disease: {result.classification.class_name} ({result.classification.confidence * 100:.1f}%) | "
             f"Severity: {result.severity.severity_percentage:.2f}% ({result.severity.severity_grade})",
             fontsize=12,
