@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import cv2
 import numpy as np
@@ -194,6 +194,7 @@ def compute_segmentation_metrics(
 
     if true_positive + false_positive + false_negative == 0:
         iou = dice = precision = recall = 1.0
+        macro_precision = macro_f1 = 1.0
     else:
         iou = true_positive / (true_positive + false_positive + false_negative + eps)
         dice = (2.0 * true_positive) / (
@@ -209,15 +210,68 @@ def compute_segmentation_metrics(
             if true_positive + false_negative > 0
             else 0.0
         )
+        negative_precision = (
+            true_negative / (true_negative + false_negative + eps)
+            if true_negative + false_negative > 0
+            else 0.0
+        )
+        negative_recall = (
+            true_negative / (true_negative + false_positive + eps)
+            if true_negative + false_positive > 0
+            else 0.0
+        )
+        negative_f1 = (
+            2.0 * negative_precision * negative_recall
+            / (negative_precision + negative_recall)
+            if negative_precision + negative_recall > 0
+            else 0.0
+        )
+        macro_precision = (precision + negative_precision) / 2.0
+        macro_f1 = (dice + negative_f1) / 2.0
 
     return {
         "accuracy": round(float(accuracy), 4),
+        "pixel_accuracy": round(float(accuracy), 4),
         "iou": round(float(iou), 4),
+        "segmentation_iou": round(float(iou), 4),
         "dice_coef": round(float(dice), 4),
+        "dice": round(float(dice), 4),
         "loss": round(float(bce_loss), 6),
         "precision": round(float(precision), 4),
         "recall": round(float(recall), 4),
+        "macro_precision": round(float(macro_precision), 4),
+        "macro_f1": round(float(macro_f1), 4),
     }
+
+
+def select_segmentation_threshold(
+    pred_probs: Union[torch.Tensor, np.ndarray],
+    target_mask: Union[torch.Tensor, np.ndarray],
+    baseline_threshold: float = 0.5,
+) -> Tuple[float, Dict[str, float]]:
+    """Choose the best Dice threshold without lowering baseline pixel accuracy."""
+    baseline_metrics = compute_segmentation_metrics(
+        pred_probs, target_mask, threshold=baseline_threshold
+    )
+    best_threshold = baseline_threshold
+    best_metrics = baseline_metrics
+
+    for candidate in np.linspace(0.1, 0.9, 81):
+        threshold = float(candidate)
+        metrics = compute_segmentation_metrics(
+            pred_probs, target_mask, threshold=threshold
+        )
+        if metrics["accuracy"] < baseline_metrics["accuracy"]:
+            continue
+        if metrics["dice_coef"] > best_metrics["dice_coef"] or (
+            metrics["dice_coef"] == best_metrics["dice_coef"]
+            and abs(threshold - baseline_threshold)
+            < abs(best_threshold - baseline_threshold)
+        ):
+            best_threshold = threshold
+            best_metrics = metrics
+
+    return best_threshold, best_metrics
 
 
 class Stage41DamageSegmenter:
@@ -226,11 +280,11 @@ class Stage41DamageSegmenter:
     def __init__(
         self,
         weights_path: Optional[Union[str, Path]] = None,
-        threshold: float = 0.5,
+        threshold: Optional[float] = None,
         device: str = "cpu",
     ) -> None:
         self.device = torch.device(device)
-        self.threshold = threshold
+        self.threshold = 0.5 if threshold is None else threshold
         self.model = DamageSegmentationUNetPlusPlus().to(self.device)
         self.has_trained_weights = False
 
@@ -238,6 +292,8 @@ class Stage41DamageSegmenter:
             state = torch.load(weights_path, map_location=self.device)
             if isinstance(state, dict) and "model_state_dict" in state:
                 self.model.load_state_dict(state["model_state_dict"])
+                if threshold is None and "threshold" in state:
+                    self.threshold = float(state["threshold"])
             else:
                 self.model.load_state_dict(state)
             self.has_trained_weights = True
@@ -345,6 +401,7 @@ def train_unetplusplus(
         )
         history["train"].append(train_metrics)
 
+        val_metrics: Optional[Dict[str, float]] = None
         if val_loader is not None:
             model.eval()
             val_probs: List[np.ndarray] = []
@@ -374,7 +431,9 @@ def train_unetplusplus(
             torch.save(
                 {
                     "model_state_dict": model.state_dict(),
-                    "metrics": train_metrics,
+                    "metrics": val_metrics or train_metrics,
+                    "train_metrics": train_metrics,
+                    "validation_metrics": val_metrics,
                 },
                 save_path,
             )

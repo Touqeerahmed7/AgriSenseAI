@@ -249,6 +249,8 @@ def evaluate_classifier(
             "precision": 0.0,
             "recall": 0.0,
             "f1_score": 0.0,
+            "macro_precision": 0.0,
+            "macro_f1": 0.0,
         }
 
     preds_arr = np.array(all_preds)
@@ -256,7 +258,7 @@ def evaluate_classifier(
     accuracy = float((preds_arr == targets_arr).mean()) * 100.0
     avg_loss = total_loss / total_samples
 
-    unique_classes = np.unique(np.concatenate([targets_arr, preds_arr]))
+    unique_classes = np.arange(logits.shape[1])
     precisions: List[float] = []
     recalls: List[float] = []
     f1s: List[float] = []
@@ -281,6 +283,8 @@ def evaluate_classifier(
         "precision": round(macro_precision, 2),
         "recall": round(macro_recall, 2),
         "f1_score": round(macro_f1, 2),
+        "macro_precision": round(macro_precision, 2),
+        "macro_f1": round(macro_f1, 2),
     }
 
 
@@ -327,6 +331,7 @@ def train_classifier(
         train_metrics = evaluate_classifier(model, train_loader, dev)
         history["train"].append(train_metrics)
 
+        val_metrics: Optional[Dict[str, float]] = None
         if val_loader is not None:
             val_metrics = evaluate_classifier(model, val_loader, dev)
             history["val"].append(val_metrics)
@@ -341,7 +346,14 @@ def train_classifier(
                 {
                     "model_state_dict": model.state_dict(),
                     "class_names": class_names or list(CLASSES_7),
-                    "metrics": train_metrics,
+                    "backbone": (
+                        "efficientnet_b0"
+                        if isinstance(model, EfficientNetDiseaseClassifier)
+                        else "cnn"
+                    ),
+                    "metrics": val_metrics or train_metrics,
+                    "train_metrics": train_metrics,
+                    "validation_metrics": val_metrics,
                 },
                 save_path,
             )

@@ -183,11 +183,11 @@ class PlantDiseasePipeline:
         )
 
         axes[0].imshow(result.yolo_annotated_rgb)
-        axes[0].set_title("Stage 1: YOLOv8 Leaf ROI")
+        axes[0].set_title("Stage 1: Leaf ROI")
         axes[0].axis("off")
 
         axes[1].imshow(result.preprocessed.roi_rgb_256)
-        axes[1].set_title("Stage 2: DeepLabV3+ BG Removed")
+        axes[1].set_title("Stage 2: Leaf Foreground & Shadow")
         axes[1].axis("off")
 
         axes[2].imshow(result.preprocessed.roi_rgb_96)

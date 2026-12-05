@@ -5,7 +5,7 @@ Region of Interest (ROI) Selection.
 Performs:
 1. Image resizing (256x256 for disease classification, 96x96 for U-Net++ segmentation)
 2. Edge-preserving bilateral noise cancellation
-3. Leaf foreground vs. background segmentation via ResNet50-based DeepLabV3+
+3. Optional leaf foreground segmentation via torchvision DeepLabV3 with a ResNet-50 backbone
    combined with OpenCV CIE LAB/HSV chromatic border-distance refinement
 4. Shadow and uneven illumination detection within the segmented leaf (separating
    cast shadows from dark necrotic disease lesions via chromatic invariance)
@@ -110,7 +110,7 @@ def build_deeplabv3_leaf_segmenter(
     num_classes: int = 2, pretrained_backbone: bool = False
 ) -> nn.Module:
     """
-    Construct a ResNet50-based DeepLabV3+ model for binary leaf vs. background
+    Construct torchvision DeepLabV3 with a ResNet-50 backbone for leaf/background
     segmentation.
     """
     model = deeplabv3_resnet50(
@@ -127,7 +127,7 @@ def build_deeplabv3_leaf_segmenter(
 class Stage2Preprocessor:
     """
     Implements Stage 2:
-    1. Separate leaf from background using DeepLabV3+ + OpenCV segmentation.
+    1. Estimate leaf foreground with OpenCV and optional DeepLabV3 predictions.
     2. Detect cast shadows and uneven illumination on the leaf surface without
        misclassifying dark disease lesions as shadows.
     3. Apply localized (selective) enhancement only to shadowed/low-light leaf

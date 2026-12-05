@@ -1,0 +1,170 @@
+{
+  "project": "Agrisense AI",
+  "run_type": "training_and_held_out_test",
+  "timestamp_utc": "2026-12-04T20:25:49.438349+00:00",
+  "data": {
+    "images_root": "D:\\MS AI\\Advance AI\\Project\\plant-leaf-disease-segmentation-main\\data\\PlantVillage-Dataset\\raw\\color",
+    "split_seed": 42,
+    "split_ratio": {
+      "train": 0.7,
+      "validation": 0.15,
+      "test": 0.15
+    },
+    "test_split_note": "The test subset is disjoint from training and validation in this run.",
+    "segmentation_masks": "PlantVillage lesion masks; generated masks are Otsu-derived pseudo-labels."
+  },
+  "models": {
+    "cnn_classifier": {
+      "status": "evaluated",
+      "architecture": "cnn",
+      "metric_scale": "percent for accuracy, macro precision, and macro F1",
+      "checkpoint": "D:\\MS AI\\Advance AI\\Project\\plant-leaf-disease-segmentation-main\\checkpoints\\cnn_classifier.pt",
+      "test_split_status": "verified",
+      "split_manifest": {
+        "seed": 42,
+        "max_per_class": 100,
+        "fingerprints": {
+          "train": "b21985ec8467d71a0734c9336bc0ecb0e125ed2514524e4907d0213ad22be773",
+          "validation": "d4867150c515fa17245299110c9f0a4544a4d7cfef006fd66b5dd31924424a02",
+          "test": "0e4fe2fc00dd436e6d72acb6380618deb746f70ec30cd3aedf8649614cf0daeb"
+        }
+      },
+      "split_sizes": {
+        "train": 489,
+        "validation": 105,
+        "test": 106
+      },
+      "metrics": {
+        "train": {
+          "accuracy": 90.8,
+          "loss": 0.2514,
+          "precision": 91.57,
+          "recall": 90.7,
+          "f1_score": 90.57,
+          "macro_precision": 91.57,
+          "macro_f1": 90.57
+        },
+        "validation": {
+          "accuracy": 88.57,
+          "loss": 0.3805,
+          "precision": 90.58,
+          "recall": 88.62,
+          "f1_score": 88.78,
+          "macro_precision": 90.58,
+          "macro_f1": 88.78
+        },
+        "test": {
+          "accuracy": 87.74,
+          "loss": 0.3042,
+          "precision": 90.94,
+          "recall": 88.12,
+          "f1_score": 88.14,
+          "macro_precision": 90.94,
+          "macro_f1": 88.14
+        }
+      }
+    },
+    "unetplusplus_lesion_segmenter": {
+      "status": "evaluated",
+      "architecture": "U-Net++",
+      "threshold": 0.5700000000000001,
+      "threshold_calibration": {
+        "method": "best validation Dice among thresholds preserving baseline pixel accuracy",
+        "baseline_threshold": 0.5,
+        "selected_threshold": 0.5700000000000001,
+        "validation_baseline_metrics": {
+          "accuracy": 0.9833,
+          "pixel_accuracy": 0.9833,
+          "iou": 0.6655,
+          "segmentation_iou": 0.6655,
+          "dice_coef": 0.7991,
+          "dice": 0.7991,
+          "loss": 0.06308,
+          "precision": 0.83,
+          "recall": 0.7705,
+          "macro_precision": 0.9098,
+          "macro_f1": 0.8952
+        },
+        "validation_selected_metrics": {
+          "accuracy": 0.9836,
+          "pixel_accuracy": 0.9836,
+          "iou": 0.6681,
+          "segmentation_iou": 0.6681,
+          "dice_coef": 0.801,
+          "dice": 0.801,
+          "loss": 0.06308,
+          "precision": 0.8422,
+          "recall": 0.7637,
+          "macro_precision": 0.9158,
+          "macro_f1": 0.8962
+        }
+      },
+      "metric_scale": "fraction from 0 to 1 for pixel accuracy, Dice, IoU, and macro scores",
+      "checkpoint": "D:\\MS AI\\Advance AI\\Project\\plant-leaf-disease-segmentation-main\\checkpoints\\unetplusplus_segmenter.pt",
+      "test_split_status": "verified",
+      "split_manifest": {
+        "seed": 42,
+        "max_per_class": 100,
+        "fingerprints": {
+          "train": "269f8cc4b8869ea38c8f2e96a033666aad37025efa2bcf12735340bfbbf55c98",
+          "validation": "02d7d9b2f0713ae2f6826c25c25c84b7b43722f4352798ff43ead4171d51b4e8",
+          "test": "48cf6e780764fd247cd4a84a76476ca0bca82581392cf2817b63a07bb49877a6"
+        }
+      },
+      "split_sizes": {
+        "train": 280,
+        "validation": 60,
+        "test": 60
+      },
+      "metrics": {
+        "train": {
+          "accuracy": 0.9893,
+          "pixel_accuracy": 0.9893,
+          "iou": 0.7595,
+          "segmentation_iou": 0.7595,
+          "dice_coef": 0.8633,
+          "dice": 0.8633,
+          "loss": 0.036147,
+          "precision": 0.8413,
+          "recall": 0.8866,
+          "macro_precision": 0.9184,
+          "macro_f1": 0.9289
+        },
+        "validation": {
+          "accuracy": 0.9836,
+          "pixel_accuracy": 0.9836,
+          "iou": 0.6681,
+          "segmentation_iou": 0.6681,
+          "dice_coef": 0.801,
+          "dice": 0.801,
+          "loss": 0.06308,
+          "precision": 0.8422,
+          "recall": 0.7637,
+          "macro_precision": 0.9158,
+          "macro_f1": 0.8962
+        },
+        "test": {
+          "accuracy": 0.983,
+          "pixel_accuracy": 0.983,
+          "iou": 0.6496,
+          "segmentation_iou": 0.6496,
+          "dice_coef": 0.7876,
+          "dice": 0.7876,
+          "loss": 0.066534,
+          "precision": 0.8289,
+          "recall": 0.7502,
+          "macro_precision": 0.909,
+          "macro_f1": 0.8894
+        }
+      }
+    },
+    "yolov8_detector": {
+      "status": "not_evaluated",
+      "reason": "The training command does not train YOLOv8, the default pipeline uses contour detection, and the project has no bounding-box test labels."
+    },
+    "deeplabv3_resnet50": {
+      "status": "not_evaluated",
+      "reason": "The training command does not train DeepLabV3, the default pipeline uses OpenCV foreground estimation, and no leaf/background test masks are provided."
+    }
+  }
+}

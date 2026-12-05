@@ -3,18 +3,21 @@ CLI for Agrisense AI, a plant leaf disease classification and damage analysis sy
 
 Commands:
     python main.py prepare-data --max-masks-per-class 60
-    python main.py train --max-per-class 60 --cnn-epochs 12 --unet++-epochs 15
+    python main.py train --max-per-class 60 --cnn-epochs 12 --unet-epochs 15
     python main.py predict --image data/samples/Apple_Black_Rot_sample.png
     python main.py evaluate
 """
 
 import argparse
+import hashlib
+import json
 from pathlib import Path
-from typing import Dict, List
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Tuple
 import cv2
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, Subset, random_split
 
 from scripts.download_plantvillage import clone_plantvillage_repo
 from src.config import (
@@ -36,14 +39,109 @@ from src.stage2_preprocessing import Stage2Preprocessor, apply_synthetic_shadow
 from src.stage3_classifier import (
     DiseaseClassifierCNN,
     EfficientNetDiseaseClassifier,
+    evaluate_classifier,
     train_classifier,
 )
 from src.stage41_unetplusplus import (
     DamageSegmentationUNetPlusPlus,
     compute_segmentation_metrics,
     generate_otsu_lesion_mask,
+    select_segmentation_threshold,
     train_unetplusplus,
 )
+
+METRICS_REPORT_PATH = OUTPUTS_DIR / "metrics_report.json"
+SPLIT_SEED = 42
+
+
+def _split_sizes(sample_count: int) -> Tuple[int, int, int]:
+    if sample_count < 3:
+        raise ValueError(
+            f"At least 3 samples are required for train/validation/test splits; got {sample_count}."
+        )
+
+    train_count = int(sample_count * 0.70)
+    validation_count = int(sample_count * 0.15)
+    test_count = sample_count - train_count - validation_count
+    if validation_count == 0:
+        validation_count = 1
+        train_count -= 1
+    if test_count == 0:
+        test_count = 1
+        train_count -= 1
+    return train_count, validation_count, test_count
+
+
+def _subset_fingerprint(dataset: Any, subset: Subset) -> str:
+    records = getattr(dataset, "samples", None)
+    if records is None:
+        records = getattr(dataset, "items", None)
+    if records is None:
+        raise TypeError("Dataset must expose samples or items to fingerprint its split.")
+
+    sample_ids = sorted(
+        "\t".join("" if value is None else str(value) for value in records[int(index)])
+        for index in subset.indices
+    )
+    return hashlib.sha256("\n".join(sample_ids).encode("utf-8")).hexdigest()
+
+
+def _split_manifest(
+    dataset: Any,
+    subsets: Dict[str, Subset],
+    max_per_class: int,
+) -> Dict[str, Any]:
+    return {
+        "seed": SPLIT_SEED,
+        "max_per_class": max_per_class,
+        "fingerprints": {
+            split_name: _subset_fingerprint(dataset, subset)
+            for split_name, subset in subsets.items()
+        },
+    }
+
+
+def _predict_segmenter(
+    model: torch.nn.Module,
+    dataloader: DataLoader,
+    device: torch.device,
+) -> Tuple[np.ndarray, np.ndarray]:
+    model.eval()
+    all_probs: List[np.ndarray] = []
+    all_targets: List[np.ndarray] = []
+    with torch.no_grad():
+        for images, masks in dataloader:
+            images = images.to(device)
+            masks = masks.to(device).float()
+            if masks.ndim == 3:
+                masks = masks.unsqueeze(1)
+            all_probs.append(model(images).cpu().numpy())
+            all_targets.append(masks.cpu().numpy())
+
+    if not all_probs:
+        raise ValueError("Cannot evaluate a segmentation model on an empty split.")
+    return np.concatenate(all_probs, axis=0), np.concatenate(all_targets, axis=0)
+
+
+def _evaluate_segmenter(
+    model: torch.nn.Module,
+    dataloader: DataLoader,
+    device: torch.device,
+    threshold: float = 0.5,
+) -> Dict[str, float]:
+    probs, targets = _predict_segmenter(model, dataloader, device)
+    return compute_segmentation_metrics(probs, targets, threshold=threshold)
+
+
+def _save_metrics_report(report: Dict[str, Any]) -> Path:
+    METRICS_REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = METRICS_REPORT_PATH.with_suffix(".json.tmp")
+    temporary_path.write_text(
+        json.dumps(report, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(METRICS_REPORT_PATH)
+    return METRICS_REPORT_PATH
 
 
 def cmd_prepare_data(args: argparse.Namespace) -> None:
@@ -77,26 +175,29 @@ def cmd_train(args: argparse.Namespace) -> None:
         max_samples_per_class=max_per_cls,
     )
     n_total = len(cls_dataset)
-    n_train = max(1, int(0.7 * n_total))
-    n_val = max(1, n_total - n_train)
-    if n_train + n_val > n_total:
-        n_val = 0
-    gen = torch.Generator().manual_seed(42)
-    if n_val > 0:
-        train_ds, val_ds = random_split(cls_dataset, [n_train, n_val], generator=gen)
-        val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
-    else:
-        train_ds = cls_dataset
-        val_loader = None
-
+    n_train, n_val, n_test = _split_sizes(n_total)
+    train_ds, val_ds, test_ds = random_split(
+        cls_dataset,
+        [n_train, n_val, n_test],
+        generator=torch.Generator().manual_seed(SPLIT_SEED),
+    )
+    cls_subsets = {"train": train_ds, "validation": val_ds, "test": test_ds}
+    cls_split_manifest = _split_manifest(
+        cls_dataset, cls_subsets, args.max_per_class
+    )
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
+    train_eval_loader = DataLoader(
+        train_ds, batch_size=args.batch_size, shuffle=False
+    )
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False)
 
     if args.backbone.lower().startswith("efficientnet"):
         cnn_model = EfficientNetDiseaseClassifier(num_classes=len(CLASSES_7))
     else:
         cnn_model = DiseaseClassifierCNN(num_classes=len(CLASSES_7))
     cnn_ckpt = CHECKPOINTS_DIR / "cnn_classifier.pt"
-    cnn_history = train_classifier(
+    train_classifier(
         model=cnn_model,
         train_loader=train_loader,
         val_loader=val_loader,
@@ -107,22 +208,72 @@ def cmd_train(args: argparse.Namespace) -> None:
         class_names=list(CLASSES_7),
     )
 
-    last_train = cnn_history["train"][-1]
-    last_val = cnn_history["val"][-1] if cnn_history["val"] else last_train
-    print("\nCNN Disease Classifier Performance:")
-    print(
-        f"{'Split':<14} | {'Accuracy (%)':<14} | {'Loss':<10} | {'Precision (%)':<14} | {'F1-Score (%)'}"
-    )
-    print("-" * 74)
-    print(
-        f"{'Training':<14} | {last_train['accuracy']:<14.2f} | {last_train['loss']:<10.4f} | "
-        f"{last_train['precision']:<14.2f} | {last_train.get('f1_score', last_train['precision']):.2f}"
-    )
-    print(
-        f"{'Validation':<14} | {last_val['accuracy']:<14.2f} | {last_val['loss']:<10.4f} | "
-        f"{last_val['precision']:<14.2f} | {last_val.get('f1_score', last_val['precision']):.2f}"
-    )
+    cnn_checkpoint = torch.load(cnn_ckpt, map_location=device, weights_only=True)
+    cnn_model.load_state_dict(cnn_checkpoint["model_state_dict"])
+    cnn_model.to(device).eval()
+    cnn_metrics = {
+        "train": evaluate_classifier(cnn_model, train_eval_loader, device),
+        "validation": evaluate_classifier(cnn_model, val_loader, device),
+        "test": evaluate_classifier(cnn_model, test_loader, device),
+    }
+    cnn_checkpoint["data_split"] = cls_split_manifest
+    torch.save(cnn_checkpoint, cnn_ckpt)
+
+    report: Dict[str, Any] = {
+        "project": "Agrisense AI",
+        "run_type": "training_and_held_out_test",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "data": {
+            "images_root": str(images_dir),
+            "split_seed": SPLIT_SEED,
+            "split_ratio": {"train": 0.70, "validation": 0.15, "test": 0.15},
+            "test_split_note": (
+                "The test subset is disjoint from training and validation in this run."
+            ),
+        },
+        "models": {
+            "cnn_classifier": {
+                "status": "evaluated",
+                "architecture": args.backbone,
+                "metric_scale": "percent for accuracy, macro precision, and macro F1",
+                "checkpoint": str(cnn_ckpt),
+                "test_split_status": "verified",
+                "split_manifest": cls_split_manifest,
+                "split_sizes": {
+                    "train": len(train_ds),
+                    "validation": len(val_ds),
+                    "test": len(test_ds),
+                },
+                "metrics": cnn_metrics,
+            },
+            "unetplusplus_lesion_segmenter": {"status": "pending"},
+            "yolov8_detector": {
+                "status": "not_evaluated",
+                "reason": (
+                    "The training command does not train YOLOv8, the default pipeline "
+                    "uses contour detection, and the project has no bounding-box test labels."
+                ),
+            },
+            "deeplabv3_resnet50": {
+                "status": "not_evaluated",
+                "reason": (
+                    "The training command does not train DeepLabV3, the default pipeline "
+                    "uses OpenCV foreground estimation, and no leaf/background test masks "
+                    "are provided."
+                ),
+            },
+        },
+    }
+    report_path = _save_metrics_report(report)
+    print("\nCNN Disease Classifier Metrics (best validation checkpoint):")
+    for split_name, metrics in cnn_metrics.items():
+        print(
+            f"  {split_name.title():<10} Accuracy={metrics['accuracy']:.2f}% | "
+            f"Macro Precision={metrics['precision']:.2f}% | "
+            f"Macro F1={metrics['f1_score']:.2f}%"
+        )
     print(f"[Saved CNN checkpoint] -> {cnn_ckpt}")
+    print(f"[Saved metrics report] -> {report_path}")
 
     # --- Train Stage 4.1: U-Net++ Damaged Area Segmentation ---
     print("\n" + "=" * 72)
@@ -134,22 +285,30 @@ def cmd_train(args: argparse.Namespace) -> None:
         max_samples_per_class=max_per_cls,
     )
     s_total = len(seg_dataset)
-    s_train = max(1, int(0.75 * s_total))
-    s_val = max(0, s_total - s_train)
-    if s_val > 0:
-        s_train_ds, s_val_ds = random_split(
-            seg_dataset, [s_train, s_val], generator=gen
-        )
-        s_val_loader = DataLoader(s_val_ds, batch_size=args.batch_size, shuffle=False)
-    else:
-        s_train_ds = seg_dataset
-        s_val_loader = None
-
+    s_train, s_val, s_test = _split_sizes(s_total)
+    s_train_ds, s_val_ds, s_test_ds = random_split(
+        seg_dataset,
+        [s_train, s_val, s_test],
+        generator=torch.Generator().manual_seed(SPLIT_SEED),
+    )
+    seg_subsets = {
+        "train": s_train_ds,
+        "validation": s_val_ds,
+        "test": s_test_ds,
+    }
+    seg_split_manifest = _split_manifest(
+        seg_dataset, seg_subsets, args.max_per_class
+    )
     s_train_loader = DataLoader(s_train_ds, batch_size=args.batch_size, shuffle=True)
+    s_train_eval_loader = DataLoader(
+        s_train_ds, batch_size=args.batch_size, shuffle=False
+    )
+    s_val_loader = DataLoader(s_val_ds, batch_size=args.batch_size, shuffle=False)
+    s_test_loader = DataLoader(s_test_ds, batch_size=args.batch_size, shuffle=False)
 
     unetplusplus_model = DamageSegmentationUNetPlusPlus()
     unetplusplus_ckpt = CHECKPOINTS_DIR / "unetplusplus_segmenter.pt"
-    unetplusplus_history = train_unetplusplus(
+    train_unetplusplus(
         model=unetplusplus_model,
         train_loader=s_train_loader,
         val_loader=s_val_loader,
@@ -159,20 +318,78 @@ def cmd_train(args: argparse.Namespace) -> None:
         save_path=unetplusplus_ckpt,
     )
 
-    u_train = unetplusplus_history["train"][-1]
-    u_val = unetplusplus_history["val"][-1] if unetplusplus_history["val"] else u_train
-    print("\nU-Net++ Segmentation Metrics (Final Epoch):")
-    print(
-        f"  Train -> Acc: {u_train['accuracy']:.4f}, IoU: {u_train['iou']:.4f}, "
-        f"Dice: {u_train['dice_coef']:.4f}, Loss: {u_train['loss']:.6f}, "
-        f"Precision: {u_train['precision']:.4f}, Recall: {u_train['recall']:.4f}"
+    unet_checkpoint = torch.load(
+        unetplusplus_ckpt, map_location=device, weights_only=True
     )
-    print(
-        f"  Val   -> Acc: {u_val['accuracy']:.4f}, IoU: {u_val['iou']:.4f}, "
-        f"Dice: {u_val['dice_coef']:.4f}, Loss: {u_val['loss']:.6f}, "
-        f"Precision: {u_val['precision']:.4f}, Recall: {u_val['recall']:.4f}"
+    unetplusplus_model.load_state_dict(unet_checkpoint["model_state_dict"])
+    unetplusplus_model.to(device).eval()
+    val_probs, val_targets = _predict_segmenter(
+        unetplusplus_model, s_val_loader, device
     )
+    baseline_val_metrics = compute_segmentation_metrics(
+        val_probs, val_targets, threshold=0.5
+    )
+    unet_threshold, calibrated_val_metrics = select_segmentation_threshold(
+        val_probs, val_targets
+    )
+    unet_metrics = {
+        "train": _evaluate_segmenter(
+            unetplusplus_model, s_train_eval_loader, device, unet_threshold
+        ),
+        "validation": calibrated_val_metrics,
+        "test": _evaluate_segmenter(
+            unetplusplus_model, s_test_loader, device, unet_threshold
+        ),
+    }
+    unet_checkpoint["data_split"] = seg_split_manifest
+    unet_checkpoint["threshold"] = unet_threshold
+    unet_checkpoint["threshold_calibration"] = {
+        "method": "best validation Dice among thresholds preserving baseline pixel accuracy",
+        "baseline_threshold": 0.5,
+        "selected_threshold": unet_threshold,
+        "validation_baseline_metrics": baseline_val_metrics,
+        "validation_selected_metrics": calibrated_val_metrics,
+    }
+    unet_checkpoint["validation_metrics_at_threshold_0_5"] = baseline_val_metrics
+    unet_checkpoint["metrics"] = calibrated_val_metrics
+    unet_checkpoint["validation_metrics"] = calibrated_val_metrics
+    unet_checkpoint["train_metrics"] = unet_metrics["train"]
+    unet_checkpoint["test_metrics"] = unet_metrics["test"]
+    torch.save(unet_checkpoint, unetplusplus_ckpt)
+    report["data"]["segmentation_masks"] = (
+        "PlantVillage lesion masks; generated masks are Otsu-derived pseudo-labels."
+    )
+    report["models"]["unetplusplus_lesion_segmenter"] = {
+        "status": "evaluated",
+        "architecture": "U-Net++",
+        "threshold": unet_threshold,
+        "threshold_calibration": unet_checkpoint["threshold_calibration"],
+        "metric_scale": "fraction from 0 to 1 for pixel accuracy, Dice, IoU, and macro scores",
+        "checkpoint": str(unetplusplus_ckpt),
+        "test_split_status": "verified",
+        "split_manifest": seg_split_manifest,
+        "split_sizes": {
+            "train": len(s_train_ds),
+            "validation": len(s_val_ds),
+            "test": len(s_test_ds),
+        },
+        "metrics": unet_metrics,
+    }
+    report_path = _save_metrics_report(report)
+
+    print(
+        "\nU-Net++ Segmentation Metrics "
+        f"(best validation checkpoint, threshold={unet_threshold:.2f}):"
+    )
+    for split_name, metrics in unet_metrics.items():
+        print(
+            f"  {split_name.title():<10} Accuracy={metrics['accuracy']:.4f} | "
+            f"Dice={metrics['dice_coef']:.4f} | IoU={metrics['iou']:.4f} | "
+            f"Macro Precision={metrics['macro_precision']:.4f} | "
+            f"Macro F1={metrics['macro_f1']:.4f}"
+        )
     print(f"[Saved U-Net++ checkpoint] -> {unetplusplus_ckpt}")
+    print(f"[Saved metrics report] -> {report_path}")
 
 
 def cmd_predict(args: argparse.Namespace) -> None:
@@ -372,7 +589,264 @@ def evaluate_shadow_robustness(
     return summary
 
 
+def evaluate_saved_models(args: argparse.Namespace) -> Dict[str, Any]:
+    images_dir = RAW_DATA_DIR if RAW_DATA_DIR.exists() else (args.data_dir / "images")
+    if not images_dir.exists() or not any(images_dir.iterdir()):
+        images_dir = clone_plantvillage_repo(max_masks_per_class=args.max_per_class)
+
+    cls_dataset = PlantVillageClassificationDataset(
+        images_root=images_dir,
+        class_names=list(CLASSES_7),
+        apply_background_removal=True,
+        max_samples_per_class=(
+            args.max_per_class if args.max_per_class > 0 else None
+        ),
+    )
+    train_count, validation_count, test_count = _split_sizes(len(cls_dataset))
+    train_ds, validation_ds, test_ds = random_split(
+        cls_dataset,
+        [train_count, validation_count, test_count],
+        generator=torch.Generator().manual_seed(SPLIT_SEED),
+    )
+    cls_subsets = {"train": train_ds, "validation": validation_ds, "test": test_ds}
+    cls_split_manifest = _split_manifest(
+        cls_dataset, cls_subsets, args.max_per_class
+    )
+    loaders = {
+        "train": DataLoader(train_ds, batch_size=args.batch_size, shuffle=False),
+        "validation": DataLoader(
+            validation_ds, batch_size=args.batch_size, shuffle=False
+        ),
+        "test": DataLoader(test_ds, batch_size=args.batch_size, shuffle=False),
+    }
+
+    cnn_ckpt = CHECKPOINTS_DIR / "cnn_classifier.pt"
+    if not cnn_ckpt.exists():
+        raise FileNotFoundError(
+            f"CNN checkpoint not found at {cnn_ckpt}; train the model first."
+        )
+    device = torch.device(resolve_device(args.device))
+    cnn_checkpoint = torch.load(cnn_ckpt, map_location=device, weights_only=True)
+    cnn_split_verified = cnn_checkpoint.get("data_split") == cls_split_manifest
+    if cnn_checkpoint.get("class_names", list(CLASSES_7)) != list(CLASSES_7):
+        raise ValueError(
+            "CNN checkpoint class ordering does not match the evaluation dataset."
+        )
+    cnn_state = cnn_checkpoint["model_state_dict"]
+    backbone = cnn_checkpoint.get("backbone")
+    if backbone is None:
+        backbone = (
+            "efficientnet_b0"
+            if any(key.startswith("backbone.") for key in cnn_state)
+            else "cnn"
+        )
+    if str(backbone).lower().startswith("efficientnet"):
+        cnn_model = EfficientNetDiseaseClassifier(num_classes=len(CLASSES_7))
+    else:
+        cnn_model = DiseaseClassifierCNN(num_classes=len(CLASSES_7))
+    cnn_model.load_state_dict(cnn_state)
+    cnn_model.to(device).eval()
+    cnn_metrics = {
+        split_name: evaluate_classifier(cnn_model, loader, device)
+        for split_name, loader in loaders.items()
+    }
+
+    seg_dataset = PlantVillageSegmentationDataset(
+        images_root=images_dir,
+        masks_root=MASKS_DATA_DIR,
+        max_samples_per_class=(
+            args.max_per_class if args.max_per_class > 0 else None
+        ),
+    )
+    seg_train_count, seg_validation_count, seg_test_count = _split_sizes(
+        len(seg_dataset)
+    )
+    seg_train_ds, seg_validation_ds, seg_test_ds = random_split(
+        seg_dataset,
+        [seg_train_count, seg_validation_count, seg_test_count],
+        generator=torch.Generator().manual_seed(SPLIT_SEED),
+    )
+    seg_subsets = {
+        "train": seg_train_ds,
+        "validation": seg_validation_ds,
+        "test": seg_test_ds,
+    }
+    seg_split_manifest = _split_manifest(
+        seg_dataset, seg_subsets, args.max_per_class
+    )
+    seg_loaders = {
+        "train": DataLoader(
+            seg_train_ds, batch_size=args.batch_size, shuffle=False
+        ),
+        "validation": DataLoader(
+            seg_validation_ds, batch_size=args.batch_size, shuffle=False
+        ),
+        "test": DataLoader(seg_test_ds, batch_size=args.batch_size, shuffle=False),
+    }
+
+    unet_ckpt = CHECKPOINTS_DIR / "unetplusplus_segmenter.pt"
+    if not unet_ckpt.exists():
+        raise FileNotFoundError(
+            f"U-Net++ checkpoint not found at {unet_ckpt}; train the model first."
+        )
+    unet_checkpoint = torch.load(unet_ckpt, map_location=device, weights_only=True)
+    unet_split_verified = unet_checkpoint.get("data_split") == seg_split_manifest
+    unet_model = DamageSegmentationUNetPlusPlus().to(device)
+    unet_model.load_state_dict(unet_checkpoint["model_state_dict"])
+    unet_model.eval()
+    val_probs, val_targets = _predict_segmenter(
+        unet_model, seg_loaders["validation"], device
+    )
+    baseline_val_metrics = compute_segmentation_metrics(
+        val_probs, val_targets, threshold=0.5
+    )
+    if "threshold" in unet_checkpoint:
+        unet_threshold = float(unet_checkpoint["threshold"])
+        calibrated_val_metrics = compute_segmentation_metrics(
+            val_probs, val_targets, threshold=unet_threshold
+        )
+        threshold_calibration = unet_checkpoint.get("threshold_calibration", {})
+    elif unet_split_verified:
+        unet_threshold, calibrated_val_metrics = select_segmentation_threshold(
+            val_probs, val_targets
+        )
+        threshold_calibration = {
+            "method": "best validation Dice among thresholds preserving baseline pixel accuracy",
+            "baseline_threshold": 0.5,
+            "selected_threshold": unet_threshold,
+            "validation_baseline_metrics": baseline_val_metrics,
+            "validation_selected_metrics": calibrated_val_metrics,
+        }
+        unet_checkpoint["threshold"] = unet_threshold
+        unet_checkpoint["threshold_calibration"] = threshold_calibration
+    else:
+        unet_threshold = 0.5
+        calibrated_val_metrics = baseline_val_metrics
+        threshold_calibration = {
+            "method": "not_calibrated",
+            "reason": "Checkpoint training split is unverified; validation tuning was skipped.",
+        }
+    unet_metrics = {
+        "train": _evaluate_segmenter(
+            unet_model, seg_loaders["train"], device, unet_threshold
+        ),
+        "validation": calibrated_val_metrics,
+        "test": _evaluate_segmenter(
+            unet_model, seg_loaders["test"], device, unet_threshold
+        ),
+    }
+    unet_checkpoint["threshold"] = unet_threshold
+    unet_checkpoint["threshold_calibration"] = threshold_calibration
+    unet_checkpoint["validation_metrics_at_threshold_0_5"] = baseline_val_metrics
+    unet_checkpoint["metrics"] = calibrated_val_metrics
+    unet_checkpoint["validation_metrics"] = calibrated_val_metrics
+    unet_checkpoint["train_metrics"] = unet_metrics["train"]
+    unet_checkpoint["test_metrics"] = unet_metrics["test"]
+    torch.save(unet_checkpoint, unet_ckpt)
+
+    report: Dict[str, Any] = {
+        "project": "Agrisense AI",
+        "run_type": "checkpoint_evaluation",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "data": {
+            "images_root": str(images_dir),
+            "split_seed": SPLIT_SEED,
+            "split_ratio": {"train": 0.70, "validation": 0.15, "test": 0.15},
+            "test_split_note": (
+                "Both checkpoints match this disjoint test split."
+                if cnn_split_verified and unet_split_verified
+                else (
+                    "One or both checkpoints lack a matching split manifest; "
+                    "previous training overlap with this test subset cannot be ruled out."
+                )
+            ),
+            "segmentation_masks": (
+                "PlantVillage lesion masks; generated masks are Otsu-derived pseudo-labels."
+            ),
+        },
+        "models": {
+            "cnn_classifier": {
+                "status": "evaluated",
+                "architecture": backbone,
+                "metric_scale": "percent for accuracy, macro precision, and macro F1",
+                "checkpoint": str(cnn_ckpt),
+                "test_split_status": (
+                    "verified" if cnn_split_verified else "unverified_overlap_possible"
+                ),
+                "split_manifest": cls_split_manifest,
+                "checkpoint_metrics": cnn_checkpoint.get("metrics"),
+                "checkpoint_train_metrics": cnn_checkpoint.get("train_metrics"),
+                "checkpoint_validation_metrics": cnn_checkpoint.get(
+                    "validation_metrics"
+                ),
+                "split_sizes": {
+                    "train": len(train_ds),
+                    "validation": len(validation_ds),
+                    "test": len(test_ds),
+                },
+                "metrics": cnn_metrics,
+            },
+            "unetplusplus_lesion_segmenter": {
+                "status": "evaluated",
+                "architecture": "U-Net++",
+                "threshold": unet_threshold,
+                "threshold_calibration": threshold_calibration,
+                "metric_scale": "fraction from 0 to 1 for pixel accuracy, Dice, IoU, and macro scores",
+                "checkpoint": str(unet_ckpt),
+                "test_split_status": (
+                    "verified" if unet_split_verified else "unverified_overlap_possible"
+                ),
+                "split_manifest": seg_split_manifest,
+                "checkpoint_metrics": unet_checkpoint.get("metrics"),
+                "checkpoint_train_metrics": unet_checkpoint.get("train_metrics"),
+                "checkpoint_validation_metrics": unet_checkpoint.get(
+                    "validation_metrics"
+                ),
+                "split_sizes": {
+                    "train": len(seg_train_ds),
+                    "validation": len(seg_validation_ds),
+                    "test": len(seg_test_ds),
+                },
+                "metrics": unet_metrics,
+            },
+            "yolov8_detector": {
+                "status": "not_evaluated",
+                "reason": (
+                    "The default pipeline uses contour detection and the project has "
+                    "no bounding-box test labels."
+                ),
+            },
+            "deeplabv3_resnet50": {
+                "status": "not_evaluated",
+                "reason": (
+                    "The default pipeline uses OpenCV foreground estimation and the "
+                    "project has no leaf/background test masks."
+                ),
+            },
+        },
+    }
+
+    print("\nCNN classifier checkpoint metrics:")
+    for split_name, metrics in cnn_metrics.items():
+        print(
+            f"  {split_name.title():<10} Accuracy={metrics['accuracy']:.2f}% | "
+            f"Macro Precision={metrics['precision']:.2f}% | "
+            f"Macro F1={metrics['f1_score']:.2f}%"
+        )
+    print("\nU-Net++ checkpoint metrics:")
+    print(f"  Validation-calibrated probability threshold: {unet_threshold:.2f}")
+    for split_name, metrics in unet_metrics.items():
+        print(
+            f"  {split_name.title():<10} Accuracy={metrics['accuracy']:.4f} | "
+            f"Dice={metrics['dice_coef']:.4f} | IoU={metrics['iou']:.4f} | "
+            f"Macro Precision={metrics['macro_precision']:.4f} | "
+            f"Macro F1={metrics['macro_f1']:.4f}"
+        )
+    return report
+
+
 def cmd_evaluate(args: argparse.Namespace) -> None:
+    report = evaluate_saved_models(args)
     samples_dir = args.data_dir / "samples"
     if not samples_dir.exists() or not any(samples_dir.iterdir()):
         clone_plantvillage_repo(max_masks_per_class=50)
@@ -410,11 +884,14 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     )
     print("-" * 96)
     shadow_summary = evaluate_shadow_robustness(pipeline, samples_per_class=8)
+    report["shadow_robustness"] = shadow_summary
     for cond, m in shadow_summary.items():
         print(
             f"{cond:<32} | {m['accuracy']:<9.2f} | {m['macro_f1']:<13.2f} | "
             f"{m['seg_iou']:<9.4f} | {m['seg_f1']:<8.4f} | {m['consistency']:.2f}%"
         )
+    report_path = _save_metrics_report(report)
+    print(f"\n[Saved metrics report] -> {report_path}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -457,6 +934,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_eval = sub.add_parser("evaluate", help="Evaluate pipeline across all diseased crops")
     p_eval.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    p_eval.add_argument(
+        "--max-per-class",
+        type=int,
+        default=100,
+        help="Must match the training cap (0 = all images) for the same deterministic split.",
+    )
+    p_eval.add_argument("--batch-size", type=int, default=16)
     p_eval.add_argument("--device", type=str, default="auto")
 
     return parser
